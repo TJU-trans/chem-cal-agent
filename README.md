@@ -110,6 +110,8 @@ chem-cal-agent/
 │   ├── server.py                    # MCP v2 / v1 / DP-Agent compatible server
 │   ├── agent.py                     # Offline demo + optional Google ADK agent
 │   ├── knowledge/                   # SQLite DB, ingestion, recommender, ASE/sklearn ML
+│   ├── backends/
+│   │   └── deepmd_hpc.py            # Isolated real-mode DeepMD/Phonopy/MD/Elastic/NEB backend
 │   └── tools/                       # 47 MCP tools across 5 domain modules
 └── tests/                           # Functional, dual-mode, MCP contract & sanitization tests
 ```

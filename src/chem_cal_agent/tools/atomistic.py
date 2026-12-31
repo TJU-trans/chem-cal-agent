@@ -33,6 +33,7 @@ def _active_mode(mode_override: Optional[str] = None) -> str:
 def optimize_crystal_structure(
     input_structure: str,
     model_path: str = "",
+    head: str = "Omat24",
     force_tolerance: float = 0.01,
     max_iterations: int = 200,
     relax_cell: bool = True,
@@ -49,40 +50,20 @@ def optimize_crystal_structure(
             "Provide an existing CIF/POSCAR path.",
             mode=run_mode,
         )
-    atoms = read(str(path))
-
     if run_mode == "real":
-        try:
-            from ase.constraints import ExpCellFilter
-            from ase.optimize import BFGS
-            from deepmd.calculator import DP
-        except ImportError as exc:
-            return error_response(
-                "MISSING_OPTIONAL_DEPENDENCY",
-                f"Real DP optimization requires deepmd-kit: {exc}",
-                mode=run_mode,
-                fix_hint="Install with `pip install chem-cal-agent[deepmd]` or run in mock mode.",
-            )
-        if not model_path or not resolve_existing_file(model_path):
-            return invalid_input_response(
-                "MODEL_NOT_FOUND",
-                f"Deep Potential model file not found: {model_path!r}",
-                "Pass a valid .pb/.pth DP model file path.",
-                mode=run_mode,
-            )
-        atoms.calc = DP(model=model_path)
-        opt = BFGS(ExpCellFilter(atoms) if relax_cell else atoms)
-        converged = bool(opt.run(fmax=force_tolerance, steps=max_iterations))
-        out = ensure_parent_dir(output_file)
-        write(str(out), atoms)
-        return ok_response(
-            f"DP optimization finished (converged={converged}).",
-            mode=run_mode,
-            optimized_structure=str(out),
-            final_energy_ev=round(float(atoms.get_potential_energy()), 6),
-            converged=converged,
+        from ..backends import deepmd_hpc
+
+        return deepmd_hpc.run_dp_optimize_real(
+            input_structure=str(path),
+            model_path=model_path,
+            head=head,
+            force_tolerance=force_tolerance,
+            max_iterations=max_iterations,
+            relax_cell=relax_cell,
+            output_file=output_file,
         )
 
+    atoms = read(str(path))
     out = ensure_parent_dir(output_file)
     write(str(out), atoms)
     mock_energy = round(-4.25 * len(atoms), 6)
@@ -92,6 +73,7 @@ def optimize_crystal_structure(
         optimized_structure=str(out),
         final_energy_ev=mock_energy,
         max_force_ev_per_a=round(force_tolerance * 0.4, 5),
+        head=head,
         relax_cell=relax_cell,
         converged=True,
     )
@@ -100,8 +82,11 @@ def optimize_crystal_structure(
 def calculate_phonon(
     cif_file: str,
     model_path: str = "",
+    head: str = "Omat24",
     supercell_matrix: Optional[List[int]] = None,
-    displacement_distance: float = 0.01,
+    displacement_distance: float = 0.005,
+    temperatures: Optional[List[float]] = None,
+    plot_path: str = "work/phonon_band.png",
     mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Calculate phonon dispersion / thermal properties (dual-mode)."""
@@ -115,32 +100,28 @@ def calculate_phonon(
             mode=run_mode,
         )
     sc = supercell_matrix or [2, 2, 2]
-    atoms = read(str(path))
-
     if run_mode == "real":
-        try:
-            import phonopy  # noqa: F401
-            from deepmd.calculator import DP  # noqa: F401
-        except ImportError as exc:
-            return error_response(
-                "MISSING_OPTIONAL_DEPENDENCY",
-                f"Real phonon calculation requires phonopy and deepmd-kit: {exc}",
-                mode=run_mode,
-                fix_hint="Install with `pip install chem-cal-agent[deepmd]` or run in mock mode.",
-            )
-        return error_response(
-            "REAL_WORKFLOW_NOT_CONFIGURED",
-            "Real phonopy execution requires a valid DP model path and HPC runtime.",
-            mode=run_mode,
-            fix_hint="Pass model_path on an HPC node with phonopy + deepmd-kit configured.",
+        from ..backends import deepmd_hpc
+
+        return deepmd_hpc.run_dp_phonon_real(
+            cif_file=str(path),
+            model_path=model_path,
+            head=head,
+            supercell_matrix=sc,
+            displacement_distance=displacement_distance,
+            temperatures=temperatures,
+            plot_path=plot_path,
         )
 
+    atoms = read(str(path))
     return ok_response(
         f"[MOCK] Phonon calculation completed for {atoms.get_chemical_formula()} with supercell {sc}.",
         mode=run_mode,
         formula=atoms.get_chemical_formula(),
+        head=head,
         supercell_matrix=sc,
         displacement_distance_angstrom=displacement_distance,
+        temperatures_k=temperatures or [300.0],
         has_imaginary_modes=False,
         max_frequency_thz=14.2,
         free_energy_300k_kj_mol=round(12.5 * len(atoms), 3),
@@ -149,14 +130,25 @@ def calculate_phonon(
 
 def run_molecular_dynamics(
     structure_path: str,
+    model_path: str = "",
+    head: str = "Omat24",
+    stages: Optional[List[Dict[str, Any]]] = None,
     temperature_k: float = 300.0,
     steps: int = 100,
     timestep_fs: float = 1.0,
     ensemble: str = "NVT",
+    save_interval_steps: int = 100,
+    traj_prefix: str = "traj",
     trajectory_file: str = "work/md_traj.xyz",
+    seed: int = 42,
     mode: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Run a classical/ML-potential molecular dynamics simulation (dual-mode)."""
+    """Run a classical/ML-potential molecular dynamics simulation (dual-mode).
+
+    In `real` mode, executes the full multi-stage ASE MD pipeline (`NVT`, `NVT-NH`,
+    `NVT-Berendsen`, `NVT-Andersen`, `NVT-Langevin`, `NPT-aniso`, `NPT-tri`, `NVE`)
+    via the isolated `backends.deepmd_hpc` module.
+    """
     run_mode = _active_mode(mode)
     path = resolve_existing_file(structure_path)
     if path is None:
@@ -166,7 +158,7 @@ def run_molecular_dynamics(
             "Provide an existing structure path.",
             mode=run_mode,
         )
-    if temperature_k <= 0 or steps < 1 or timestep_fs <= 0:
+    if stages is None and (temperature_k <= 0 or steps < 1 or timestep_fs <= 0):
         return invalid_input_response(
             "INVALID_MD_PARAMS",
             "temperature_k, steps, and timestep_fs must all be positive.",
@@ -174,17 +166,32 @@ def run_molecular_dynamics(
             mode=run_mode,
         )
 
-    atoms = read(str(path))
+    effective_stages = stages if stages else [
+        {
+            "mode": ensemble,
+            "temperature_K": temperature_k,
+            "runtime_ps": round(steps * timestep_fs / 1000.0, 6),
+            "timestep_ps": round(timestep_fs / 1000.0, 6),
+        }
+    ]
+
     if run_mode == "real":
-        return error_response(
-            "MISSING_CALCULATOR",
-            "Real MD mode requires attaching a DP/VASP/ASE calculator.",
-            mode=run_mode,
-            fix_hint="Run in mock mode for offline validation, or configure a DP model on HPC.",
+        from ..backends import deepmd_hpc
+
+        return deepmd_hpc.run_dp_md_real(
+            structure_path=str(path),
+            model_path=model_path,
+            stages=effective_stages,
+            head=head,
+            save_interval_steps=save_interval_steps,
+            traj_prefix=traj_prefix,
+            trajectory_file=trajectory_file,
+            seed=seed,
         )
 
+    atoms = read(str(path))
     # Generate a clean lightweight mock trajectory with tiny thermal displacements
-    rng = np.random.default_rng(42)
+    rng = np.random.default_rng(seed)
     frames = []
     n_frames = min(max(steps // 20, 5), 20)
     for _ in range(n_frames):
@@ -194,12 +201,13 @@ def run_molecular_dynamics(
     out = ensure_parent_dir(trajectory_file)
     write(str(out), frames)
     return ok_response(
-        f"[MOCK] {ensemble} MD finished ({steps} steps at {temperature_k} K).",
+        f"[MOCK] {ensemble} MD finished ({len(effective_stages)} stage(s), {steps} steps at {temperature_k} K).",
         mode=run_mode,
         trajectory_file=str(out),
         n_frames=len(frames),
+        n_stages=len(effective_stages),
         temperature_k=temperature_k,
-        total_time_ps=round(steps * timestep_fs / 1000.0, 4),
+        total_time_ps=round(sum(float(s.get("runtime_ps", 0.0)) for s in effective_stages), 4),
     )
 
 
@@ -362,6 +370,9 @@ def plot_rdf(
 def calculate_elastic_constants(
     structure_path: str,
     model_path: str = "",
+    head: str = "Omat24",
+    norm_strains: Optional[List[float]] = None,
+    norm_shear_strains: Optional[List[float]] = None,
     mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Compute bulk/shear moduli and elastic tensor summary (dual-mode)."""
@@ -374,19 +385,23 @@ def calculate_elastic_constants(
             "Provide an existing crystal structure path.",
             mode=run_mode,
         )
-    atoms = read(str(path))
     if run_mode == "real":
-        return error_response(
-            "MISSING_OPTIONAL_DEPENDENCY",
-            "Real elastic tensor calculation requires pymatgen + attached calculator (DP/VASP).",
-            mode=run_mode,
-            fix_hint="Install `chem-cal-agent[vasp,deepmd]` or run in mock mode.",
+        from ..backends import deepmd_hpc
+
+        return deepmd_hpc.run_dp_elastic_real(
+            structure_path=str(path),
+            model_path=model_path,
+            head=head,
+            norm_strains=norm_strains,
+            norm_shear_strains=norm_shear_strains,
         )
 
+    atoms = read(str(path))
     return ok_response(
         f"[MOCK] Elastic properties estimated for {atoms.get_chemical_formula()}.",
         mode=run_mode,
         formula=atoms.get_chemical_formula(),
+        head=head,
         bulk_modulus_gpa=82.5,
         shear_modulus_gpa=39.2,
         youngs_modulus_gpa=101.6,
@@ -399,6 +414,10 @@ def run_neb(
     final_structure: str,
     n_images: int = 5,
     model_path: str = "",
+    head: str = "Omat24",
+    max_force: float = 0.05,
+    max_steps: int = 500,
+    output_label: str = "work/neb_band",
     mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run Nudged Elastic Band (NEB) transition-state barrier estimation (dual-mode)."""
@@ -418,11 +437,17 @@ def run_neb(
             mode=run_mode,
         )
     if run_mode == "real":
-        return error_response(
-            "MISSING_CALCULATOR",
-            "Real NEB requires an attached DP/VASP calculator on HPC.",
-            mode=run_mode,
-            fix_hint="Run in mock mode for offline validation, or configure HPC calculator.",
+        from ..backends import deepmd_hpc
+
+        return deepmd_hpc.run_dp_neb_real(
+            initial_structure=initial_structure,
+            final_structure=final_structure,
+            model_path=model_path,
+            head=head,
+            n_images=n_images,
+            max_force=max_force,
+            max_steps=max_steps,
+            output_label=output_label,
         )
 
     # Smooth symmetric-like mock barrier profile
@@ -431,6 +456,7 @@ def run_neb(
     return ok_response(
         f"[MOCK] NEB pathway computed ({n_images} intermediate images).",
         mode=run_mode,
+        head=head,
         n_images=n_images,
         relative_energies_ev=energies,
         activation_barrier_ev=max(energies),
