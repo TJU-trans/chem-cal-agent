@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chem-cal-agent"
+version = "0.2.0"
+description = "General-purpose, dual-mode (mock/replay + real HPC) MCP agent toolkit for computational chemistry and materials science."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = [
+    "ase>=3.22.0",
+    "numpy>=1.23.0",
+    "scipy>=1.9.0",
+    "matplotlib>=3.6.0",
+    "pydantic>=2.0.0",
+    "pandas>=1.5.0",
+    "scikit-learn>=1.2.0",
+    "python-dotenv>=1.0.0",
+    "mcp>=1.0.0",
+]
+
+[project.optional-dependencies]
+vasp = [
+    "pymatgen>=2023.8.0",
+]
+deepmd = [
+    "deepmd-kit>=2.2.0",
+    "phonopy>=2.20.0",
+]
+adk = [
+    "google-adk>=0.1.0",
+    "litellm>=1.40.0",
+    "nest-asyncio>=1.5.0",
+]
+excel = [
+    "openpyxl>=3.1.0",
+]
+dev = [
+    "pytest>=7.0.0",
+]
+
+[project.scripts]
+chem-cal-server = "chem_cal_agent.server:main"
+chem-cal-agent = "chem_cal_agent.agent:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q"

@@ -1,0 +1,56 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+conda-env/
+
+# Secrets & environment
+.env
+.env.*
+!.env.example
+
+# Databases & local runtime artifacts
+*.db
+*.sqlite
+*.sqlite3
+work/
+runs/
+outputs/
+logs/
+*.log
+tool_replay_cache.json
+
+# Computational scratch files
+*.cif.bak
+WAVECAR
+CHGCAR
+CHG
+LOCPOT
+PROCAR
+EIGENVAL
+DOSCAR
+OUTCAR
+OSZICAR
+XDATCAR
+vasprun.xml
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

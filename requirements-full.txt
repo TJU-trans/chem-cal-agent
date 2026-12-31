@@ -1,0 +1,17 @@
+# Full HPC / AI-Agent stack (optional extras)
+-r requirements.txt
+
+# Real VASP I/O and structure utilities
+pymatgen>=2023.8.0
+
+# Machine learning potentials and phonons
+deepmd-kit>=2.2.0
+phonopy>=2.20.0
+
+# Google ADK + LiteLLM orchestration
+google-adk>=0.1.0
+litellm>=1.40.0
+nest-asyncio>=1.5.0
+
+# Optional Excel import support
+openpyxl>=3.1.0
